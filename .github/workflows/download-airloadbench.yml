@@ -1,0 +1,49 @@
+name: Download AirLoadBench from Zenodo
+
+on:
+  workflow_dispatch:   # 允许你在网页上手动触发
+
+jobs:
+  download:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fetch file list from Zenodo API
+        run: |
+          curl -L --fail --retry 5 --retry-delay 5 \
+            "https://zenodo.org/api/records/14917880" \
+            -o record.json
+
+      - name: Download all CSV files
+        run: |
+          mkdir -p data
+          # 从 API 返回的 JSON 中提取每个文件的下载链接
+          python3 - <<'EOF'
+          import json
+          with open('record.json') as f:
+              record = json.load(f)
+          files = record.get('files', [])
+          print(f"找到 {len(files)} 个文件")
+          for file in files:
+              key = file['key']
+              url = file['links']['self']
+              print(f"准备下载: {key}")
+              # 把 URL 写入一个列表，供下一步使用
+              with open('download_urls.txt', 'a') as out:
+                  out.write(f"{url}\t{key}\n")
+          EOF
+
+      - name: Actually download files
+        run: |
+          while IFS=$'\t' read -r url key; do
+            echo "正在下载: $key"
+            curl -L --fail --retry 5 --retry-delay 10 --progress-bar \
+              "$url" -o "data/$key"
+          done < download_urls.txt
+          ls -lh data/
+
+      - name: Upload as artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AirLoadBench-CSV
+          path: data/
+          retention-days: 7
