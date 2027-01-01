@@ -1,49 +1,70 @@
 name: Download AirLoadBench from Zenodo
 
 on:
-  workflow_dispatch:   # 允许你在网页上手动触发
+  workflow_dispatch:
 
 jobs:
   download:
     runs-on: ubuntu-latest
+    timeout-minutes: 180
     steps:
+      - name: Install aria2
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq aria2
+
       - name: Fetch file list from Zenodo API
         run: |
-          curl -L --fail --retry 5 --retry-delay 5 \
+          curl -sSL --fail --retry 5 --retry-delay 5 \
             "https://zenodo.org/api/records/14917880" \
             -o record.json
 
-      - name: Download all CSV files
+      - name: Parse download URLs
         run: |
           mkdir -p data
-          # 从 API 返回的 JSON 中提取每个文件的下载链接
           python3 - <<'EOF'
           import json
           with open('record.json') as f:
               record = json.load(f)
           files = record.get('files', [])
           print(f"找到 {len(files)} 个文件")
-          for file in files:
-              key = file['key']
-              url = file['links']['self']
-              print(f"准备下载: {key}")
-              # 把 URL 写入一个列表，供下一步使用
-              with open('download_urls.txt', 'a') as out:
-                  out.write(f"{url}\t{key}\n")
+          total = sum(f.get('size', 0) for f in files)
+          print(f"总大小约: {total / (1024**3):.2f} GB")
+          with open('download_urls.txt', 'w') as out:
+              for file in files:
+                  key = file['key']
+                  url = file['links']['self']
+                  size = file.get('size', 0)
+                  sep = '&' if '?' in url else '?'
+                  out.write(f"{url}{sep}download=1\t{key}\t{size}\n")
           EOF
 
-      - name: Actually download files
+      - name: Download files with aria2c
         run: |
-          while IFS=$'\t' read -r url key; do
-            echo "正在下载: $key"
-            curl -L --fail --retry 5 --retry-delay 10 --progress-bar \
-              "$url" -o "data/$key"
+          while IFS=$'\t' read -r url key size; do
+            echo "=== 正在下载: $key (大小: $size bytes) ==="
+            aria2c \
+              --dir=data \
+              --out="$key" \
+              --continue=true \
+              --max-connection-per-server=16 \
+              --split=16 \
+              --min-split-size=1M \
+              --max-tries=10 \
+              --retry-wait=5 \
+              --connect-timeout=30 \
+              --timeout=60 \
+              --file-allocation=none \
+              --console-log-level=warn \
+              --summary-interval=30 \
+              "$url"
           done < download_urls.txt
           ls -lh data/
+
+      - name: Compress data
+        run: tar -czf airloadbench.tar.gz -C data .
 
       - name: Upload as artifact
         uses: actions/upload-artifact@v4
         with:
-          name: AirLoadBench-CSV
-          path: data/
+          name: AirLoadBench-Archive
+          path: airloadbench.tar.gz
           retention-days: 7
